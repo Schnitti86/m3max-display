@@ -1,0 +1,352 @@
+From 6b7eb7c19ec80aad6940964058ff91727f83ba89 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:35:49 +0100
+Subject: [PATCH 8/8] m3max: drm/apple: bring-up diagnostics for T6034 dcpext0
+ (tests 4-9)
+
+Test-only: probe stage trace, heartbeat, m3max_keep_bootfb, HDMI bring-up step switches (m3max_hdmi_skip, default 1 = skip power-off without sink) and a power-off state line. To be removed or turned into a real T6034 quirk before upstreaming; note that the m3max_hdmi_skip default changes behaviour.
+---
+ drivers/gpu/drm/apple/apple_drv.c   | 95 ++++++++++++++++++++++++++++-
+ drivers/gpu/drm/apple/dcp.c         | 80 +++++++++++++++++++++++-
+ drivers/gpu/drm/apple/iomfb_v14_7.c |  6 ++
+ 3 files changed, 176 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+index a15da2660..e0286b567 100644
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -10,6 +10,8 @@
+ #include <linux/soc/apple/j613-display.h>
+ #include <kunit/visibility.h>
+ #include <linux/aperture.h>
++#include <linux/delay.h>
++#include <linux/timer.h>
+ #include <linux/component.h>
+ #include <linux/completion.h>
+ #include <linux/dma-fence.h>
+@@ -59,6 +61,72 @@
+ #include "iomfb_m4.h"
+ #include "t8132_ext_drm.h"
+ 
++/*
++ * m3max: probe trace for the T6034 (J514M) dcpext0 bring-up (test 6). With
++ * dcpext0 enabled the system freezes after the HDMI steps, before the boot
++ * framebuffer is evicted. m3max_probe_trace_ms > 0 announces every stage of
++ * the probe from there on and waits that long after each, so the last line
++ * on screen names the stage. m3max_heartbeat_ms > 0 prints a line from a
++ * timer for a minute: if it stops, the whole SoC hangs (a bus access that
++ * never returns); if it goes on, the probe waits on something. Only on
++ * apple,t6034; other Macs see nothing.
++ */
++static unsigned int m3max_probe_trace_ms;
++module_param(m3max_probe_trace_ms, uint, 0644);
++MODULE_PARM_DESC(m3max_probe_trace_ms, "m3max: trace probe stages on T6034, pause in ms (0 = off)");
++
++static unsigned int m3max_heartbeat_ms;
++module_param(m3max_heartbeat_ms, uint, 0444);
++MODULE_PARM_DESC(m3max_heartbeat_ms, "m3max: heartbeat line period in ms on T6034 for 60 s (0 = off)");
++
++/*
++ * m3max: test 7. Test 6 (9.12. 19:13) stopped at "evict boot framebuffer":
++ * past that point the console has no framebuffer until appledrm's fbdev is
++ * up, so the screen cannot show where it hangs. m3max_keep_bootfb=1 keeps
++ * simpledrm (and the console on it) instead of evicting it; appledrm still
++ * registers, its fbdev gets no console, so nothing modesets the panel and
++ * the boot framebuffer stays visible. Only on apple,t6034.
++ */
++static bool m3max_keep_bootfb;
++module_param(m3max_keep_bootfb, bool, 0444);
++MODULE_PARM_DESC(m3max_keep_bootfb, "m3max: test 7, keep the boot framebuffer on T6034 (no eviction)");
++
++static void m3max_mark(struct device *dev, const char *what, int val)
++{
++	if (!m3max_probe_trace_ms || !of_machine_is_compatible("apple,t6034"))
++		return;
++	dev_info(dev, "m3max: probe: %s (%d)\n", what, val);
++	msleep(m3max_probe_trace_ms);
++}
++
++static struct timer_list m3max_hb_timer;
++static unsigned int m3max_hb_count;
++static unsigned long m3max_hb_end;
++static bool m3max_hb_running;
++
++static void m3max_hb_fn(struct timer_list *t)
++{
++	pr_info("appledrm: m3max: heartbeat %u\n", ++m3max_hb_count);
++	if (time_before(jiffies, m3max_hb_end))
++		mod_timer(&m3max_hb_timer, jiffies + msecs_to_jiffies(m3max_heartbeat_ms));
++}
++
++static void m3max_hb_start(void)
++{
++	if (!m3max_heartbeat_ms || !of_machine_is_compatible("apple,t6034"))
++		return;
++	timer_setup(&m3max_hb_timer, m3max_hb_fn, 0);
++	m3max_hb_end = jiffies + 60 * HZ;
++	m3max_hb_running = true;
++	mod_timer(&m3max_hb_timer, jiffies + msecs_to_jiffies(m3max_heartbeat_ms));
++}
++
++static void m3max_hb_stop(void)
++{
++	if (m3max_hb_running)
++		timer_shutdown_sync(&m3max_hb_timer);
++}
++
+ #define DRIVER_NAME     "apple"
+ #define DRIVER_DESC     "Apple display controller DRM driver"
+ 
+@@ -1908,6 +1976,7 @@ static void apple_drm_flush_start_reports(struct drm_device *drm)
+ 		/* A T8132 external output has no DCP hotplug work. */
+ 		if (t8132_ext_connector(connector))
+ 			continue;
++		m3max_mark(drm->dev, connector->name ? connector->name : "connector", connector->index);
+ 		flush_work(&to_apple_connector(connector)->hotplug_wq);
+ 	}
+ 	drm_connector_list_iter_end(&iter);
+@@ -2043,8 +2112,10 @@ static int apple_drm_init_dcp(struct device *dev)
+ 		/* A processor that did not start cannot become ready. */
+ 		if (!started[i])
+ 			continue;
++		m3max_mark(&dcp[i]->dev, "wait_ready: start", i);
+ 		ret = dcp_wait_ready(dcp[i], wait);
+ 		ready[i] = !ret;
++		m3max_mark(&dcp[i]->dev, "wait_ready: done", ret);
+ 		/*
+ 		 * Any other processor that does not come up is left out: the
+ 		 * driver goes on without it.
+@@ -2075,7 +2146,9 @@ static int apple_drm_init_dcp(struct device *dev)
+ 	 * modes) is processed before the device registers, so the first
+ 	 * modeset sees it. Later reports arrive as hotplug events.
+ 	 */
++	m3max_mark(dev, "flush start reports: start", 0);
+ 	apple_drm_flush_start_reports(&apple->drm);
++	m3max_mark(dev, "flush start reports: done", 0);
+ 
+ 	return 0;
+ }
+@@ -2149,10 +2222,12 @@ static int apple_drm_init(struct device *dev)
+ 		return ret;
+ 
+ 	ret = apple_drm_init_dcp(dev);
++	m3max_mark(dev, "init_dcp: done", ret);
+ 	if (ret)
+ 		goto err_unbind;
+ 
+ 	drm_mode_config_reset(&apple->drm);
++	m3max_mark(dev, "mode_config_reset: done", 0);
+ 	if (IS_ENABLED(CONFIG_DRM_APPLE_DCP_T8132)) {
+ 		drm_for_each_crtc(crtc, &apple->drm) {
+ 			if (!t8132_ext_crtc(crtc) &&
+@@ -2185,6 +2260,7 @@ static int apple_drm_init(struct device *dev)
+ 		if (t8132_ext_crtc(crtc))
+ 			continue;
+ 		ret = dcp_takeover_trial(to_apple_crtc(crtc)->dcp, &reason);
++		m3max_mark(dev, "takeover trial", ret);
+ 		if (!ret)
+ 			continue;
+ 		dev_err(dev, "display takeover refused (%s: %d); the boot framebuffer keeps the screen\n",
+@@ -2209,14 +2285,22 @@ static int apple_drm_init(struct device *dev)
+ 	if (retained_modeset)
+ 		drm_modeset_lock_all(&apple->drm);
+ 	fb_size = fb_r.end - fb_r.start + 1;
+-	ret = aperture_remove_conflicting_devices(fb_r.start, fb_size,
+-						  apple_drm_driver.name);
++	m3max_mark(dev, "evict boot framebuffer: start", 0);
++	if (m3max_keep_bootfb && of_machine_is_compatible("apple,t6034")) {
++		dev_warn(dev, "m3max: keeping the boot framebuffer (m3max_keep_bootfb=1, test 7)\n");
++		ret = 0;
++	} else {
++		ret = aperture_remove_conflicting_devices(fb_r.start, fb_size,
++							  apple_drm_driver.name);
++	}
+ 	if (ret) {
+ 		dev_err(dev, "Failed remove fb: %d\n", ret);
+ 		goto err_unlock;
+ 	}
+ 
++	m3max_mark(dev, "evict boot framebuffer: done", ret);
+ 	ret = drm_dev_register(&apple->drm, 0);
++	m3max_mark(dev, "drm_dev_register", ret);
+ 	if (ret)
+ 		goto err_unlock;
+ 	if (retained_modeset) {
+@@ -2237,13 +2321,16 @@ static int apple_drm_init(struct device *dev)
+ 
+ 	/* the fabric keeps order only once registered: catch up on probe */
+ 	dcp_typec_reorder();
++	m3max_mark(dev, "typec reorder: done", 0);
+ 
+ 	/* A panel that publishes no level registers its backlight now. */
+ 	drm_for_each_crtc(crtc, &apple->drm)
+ 		if (!t8132_ext_crtc(crtc))
+ 			dcp_backlight_takeover_registered(to_apple_crtc(crtc)->dcp);
+ 
++	m3max_mark(dev, "client setup: start", 0);
+ 	drm_client_setup_with_fourcc(&apple->drm, DRM_FORMAT_XRGB8888);
++	m3max_mark(dev, "client setup: done", 0);
+ 
+ 	/* A subsequent successful platform probe retries deferred GPU probes. */
+ 	ret = apple_g15_display_publish(dev);
+@@ -2263,6 +2350,7 @@ static int apple_drm_init(struct device *dev)
+ 	mutex_lock(&apple_drm_pm_lock);
+ 	list_add_tail(&apple->pm_node, &apple_drm_pm_list);
+ 	mutex_unlock(&apple_drm_pm_lock);
++	m3max_mark(dev, "probe complete", 0);
+ 
+ 	return 0;
+ 
+@@ -2627,9 +2715,11 @@ static int __init appledrm_register(void)
+ 	ret = register_pm_notifier(&apple_drm_pm_nb);
+ 	if (ret)
+ 		goto destroy_wq;
++	m3max_hb_start();
+ 	ret = platform_driver_register(&apple_platform_driver);
+ 	if (!ret)
+ 		return 0;
++	m3max_hb_stop();
+ 	unregister_pm_notifier(&apple_drm_pm_nb);
+ destroy_wq:
+ 	destroy_workqueue(apple_drm_pm_wq);
+@@ -2645,6 +2735,7 @@ static int __init appledrm_register(void)
+ 
+ static void __exit appledrm_unregister(void)
+ {
++	m3max_hb_stop();
+ 	apple_j613_display_fail();
+ #if IS_ENABLED(CONFIG_DRM_APPLE_AUDIO)
+ 	dcp_audio_unregister();
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index c2dbb5fa3..d54e9c4c9 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -570,6 +570,64 @@ module_param(fw27_panel_boot_mode, int, 0644);
+ MODULE_PARM_DESC(fw27_panel_boot_mode,
+ 		 "FW27 internal panel: -1 keep the boot mode for a single fixed timing (default), 0 always mode-set, 1 always keep the boot mode");
+ 
++/*
++ * m3max: test switches for the HDMI bring-up of T6034 (J514M) dcpext0.
++ * Test boot 9.12. 18:10 reset the SoC right after the last console line
++ * "dcp_fixed_hdmi_reconnect: DP2HDMI HPD connected:0". After that line the
++ * bring-up runs, in order:
++ *   1  power-off of the output that has no sink (_dcp_poweroff)
++ *   2  enabling the HPD interrupt (AOP GPIO 42)
++ *   4  sampling HPD again (dcp_fabric_hdmi_resume)
++ * m3max_hdmi_skip is a mask of the steps to leave out (default 1); every
++ * step is announced before and after, so a photo of the console shows which
++ * one the reset hits. m3max_hdmi_trace_ms waits after each announcement, so
++ * the line is on the screen before the step runs. Other machines ignore both.
++ */
++#define M3MAX_HDMI_POWEROFF	BIT(0)
++#define M3MAX_HDMI_HPD_IRQ	BIT(1)
++#define M3MAX_HDMI_HPD_SAMPLE	BIT(2)
++
++static unsigned int m3max_hdmi_skip = M3MAX_HDMI_POWEROFF;
++module_param(m3max_hdmi_skip, uint, 0644);
++MODULE_PARM_DESC(m3max_hdmi_skip,
++		 "T6034 dcpext0 HDMI bring-up steps to skip: mask of 1 power-off without sink, 2 HPD IRQ enable, 4 HPD sample (default 1, 0 = as test 3)");
++
++static unsigned int m3max_hdmi_trace_ms;
++module_param(m3max_hdmi_trace_ms, uint, 0644);
++MODULE_PARM_DESC(m3max_hdmi_trace_ms,
++		 "T6034 dcpext0 HDMI bring-up: wait this long after each step announcement (default 0)");
++
++static bool m3max_hdmi_traced(struct apple_dcp *dcp)
++{
++	return dcp->external && of_machine_is_compatible("apple,t6034");
++}
++
++/* Announce a bring-up step; returns false when the step is to be skipped. */
++static bool m3max_hdmi_step(struct apple_dcp *dcp, unsigned int step,
++			    const char *what)
++{
++	if (!m3max_hdmi_traced(dcp))
++		return true;
++	if (m3max_hdmi_skip & step) {
++		dev_info(dcp->dev, "m3max: step %u (%s): skipped\n", step, what);
++		return false;
++	}
++	dev_info(dcp->dev, "m3max: step %u (%s): start\n", step, what);
++	if (m3max_hdmi_trace_ms)
++		msleep(m3max_hdmi_trace_ms);
++	return true;
++}
++
++static void m3max_hdmi_step_done(struct apple_dcp *dcp, unsigned int step,
++				 const char *what)
++{
++	if (!m3max_hdmi_traced(dcp))
++		return;
++	dev_info(dcp->dev, "m3max: step %u (%s): done\n", step, what);
++	if (m3max_hdmi_trace_ms)
++		msleep(m3max_hdmi_trace_ms);
++}
++
+ /*
+  * update_notify_clients_dcp (A031 on H17P, A033 on H17G) form in the H17
+  * client-open sequence:
+@@ -5364,13 +5422,23 @@ static void _dcp_poweroff(struct apple_dcp *dcp)
+ static void dcp_resume_enable_irq(void *ctx)
+ {
+ 	struct apple_dcp *dcp = ctx;
++	const char *what = "HPD IRQ enable";
+ 
++	if (!m3max_hdmi_step(dcp, M3MAX_HDMI_HPD_IRQ, what))
++		return;
+ 	enable_irq(dcp->hdmi_hpd_irq);
++	m3max_hdmi_step_done(dcp, M3MAX_HDMI_HPD_IRQ, what);
+ }
+ 
+ static void dcp_resume_sample(void *ctx)
+ {
+-	dcp_fabric_hdmi_resume(ctx);
++	struct apple_dcp *dcp = ctx;
++	const char *what = "HPD sample";
++
++	if (!m3max_hdmi_step(dcp, M3MAX_HDMI_HPD_SAMPLE, what))
++		return;
++	dcp_fabric_hdmi_resume(dcp);
++	m3max_hdmi_step_done(dcp, M3MAX_HDMI_HPD_SAMPLE, what);
+ }
+ 
+ static const struct dcp_fabric_resume_ops dcp_resume_ops = {
+@@ -5401,10 +5469,16 @@ static void dcp_fixed_hdmi_reconnect(struct apple_dcp *dcp, bool poweroff_unplug
+ 		if (ret)
+ 			dev_warn(dcp->dev, "HDMI DPTX connect failed: %d\n", ret);
+ 	} else if (!connected) {
+-		if (poweroff_unplugged)
++		const char *what = "power-off without sink";
++
++		/* m3max: on T6034 a test switch can leave this out (step 1). */
++		if (poweroff_unplugged &&
++		    m3max_hdmi_step(dcp, M3MAX_HDMI_POWEROFF, what)) {
+ 			_dcp_poweroff(dcp);
+-		else if (dcp->connector)
++			m3max_hdmi_step_done(dcp, M3MAX_HDMI_POWEROFF, what);
++		} else if (dcp->connector) {
+ 			disconnected_hpd_event(dcp->connector);
++		}
+ 	}
+ }
+ 
+diff --git a/drivers/gpu/drm/apple/iomfb_v14_7.c b/drivers/gpu/drm/apple/iomfb_v14_7.c
+index 0380bfe04..b6506f56e 100644
+--- a/drivers/gpu/drm/apple/iomfb_v14_7.c
++++ b/drivers/gpu/drm/apple/iomfb_v14_7.c
+@@ -3570,6 +3570,12 @@ void iomfb_v14_7_poweroff(struct apple_dcp *dcp)
+ 
+ 	/* An external display is powered down; the next enable sets its mode again. */
+ 	if (dcp->external) {
++		/* m3max: which firmware calls a T6034 dcpext power-off makes */
++		if (of_machine_is_compatible("apple,t6034"))
++			dev_info(dcp->dev,
++				 "m3max: 14.7 power-off: audio %d, opened %d, failed %d, powered %d\n",
++				 !!dcp->avep, v14 && v14->opened,
++				 v14 && READ_ONCE(v14->failed), v14 && v14->powered);
+ 		/* Audio stops with the display, as dcp_poweroff() has it. */
+ 		if (dcp->avep)
+ 			av_service_disconnect(dcp);
+-- 
+2.56.1
+

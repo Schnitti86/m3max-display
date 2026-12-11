@@ -1,0 +1,21 @@
+# m3max: test kernel package. Built from ../../staging (stage.sh), so the
+# Limine/mkinitcpio pacman hooks create and remove its boot entry.
+# pkgrel: from build.sh (M3MAX_PKGREL, matches logs/build-<pkgrel>*), else now.
+pkgname=linux-m3max
+_staging=$(readlink -f "$startdir/../../staging")
+_rel=$(cat "$_staging/KERNEL_RELEASE")
+pkgver=7.3.0.m3max
+pkgrel=${M3MAX_PKGREL:-$(date +%Y%m%d%H%M)}
+pkgdesc="linux-aurora with M3 Max (T6034) external display: HDMI + Thunderbolt DP tunnel (test)"
+arch=(aarch64)
+license=(GPL-2.0-only)
+options=(!strip !debug)
+package() {
+  install -d "$pkgdir/usr/lib/modules"
+  cp -a "$_staging/root/lib/modules/$_rel" "$pkgdir/usr/lib/modules/"
+  echo "$pkgname" > "$pkgdir/usr/lib/modules/$_rel/pkgbase"
+  # What this package was built from (build.sh); preflight.sh shows it.
+  if [[ -f $_staging/BUILD_INFO ]]; then
+    install -m644 "$_staging/BUILD_INFO" "$pkgdir/usr/lib/modules/$_rel/m3max-build-info"
+  fi
+}

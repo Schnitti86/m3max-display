@@ -1,0 +1,36 @@
+From 887995a7138b0ef0b9a9542c136d1dae661a04d1 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:55:17 +0100
+Subject: [PATCH 3/4] dell6k: T6034 dcpext0: dispext0_cpu is in PMGR
+ 0x292800000 (pmgr1), not 0x292280000
+
+---
+ src/kboot_display_handoff.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/kboot_display_handoff.c b/src/kboot_display_handoff.c
+index c2b2005c..5b6fcb04 100644
+--- a/src/kboot_display_handoff.c
++++ b/src/kboot_display_handoff.c
+@@ -2915,11 +2915,16 @@ static const struct dcpext6_inst dcpext6_insts[] = {
+         .dart_path = "/soc/iommu@305304000",
+         .scanout_path = "/soc/dcp@306c00000/scanout",
+         .ps_reg = 0x4a8,
+-        .ps_path = "/soc/power-management@292280000/power-controller@4a8",
++        /*
++         * dell6k: dispext0_cpu is in the first ADT PMGR window (pmgr1 of t6031-dieX.dtsi,
++         * 0x292800000; ADT psreg 4 = reg[0] + 0x400, psidx 22), not in 0x292280000 (pmgr,
++         * where disp_cpu lives). With the wrong base the DT path check refused every time.
++         */
++        .ps_path = "/soc/power-management@292800000/power-controller@4a8",
+         .ps_label = "dispext0_cpu",
+         .log = "",
+         .chip = T6034,
+-        .pmgr = 0x292280000UL,
++        .pmgr = 0x292800000UL,
+         .ps_compat = "apple,t6031-pmgr-pwrstate",
+     },
+ };
+-- 
+2.56.1
+

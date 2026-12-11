@@ -1,0 +1,165 @@
+From 96bf9faff976d683ae4be1ed040b07a452a37939 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 02:10:10 +0100
+Subject: [PATCH 3/8] dell6k: T6034 dcpext0 through Thunderbolt DP tunnels via
+ the T6030 path
+
+- DT: dcpext0 names typecN-dpin0/1 = atcphyN_xbar cells 1/2, as T6030
+  (ADT atcN-dpinM: dp-switch-dfp-port 1+M, dpxbar-parent atcN-dpxbar).
+- thunderbolt: qualify apple,t6034; apple,t6031-usb4-acio gets its own
+  table, which keeps the t8103 bring-up/sleep flags and uses the M3 DP IN policy.
+- dcp-fabric: T6030 tunnel source/pclk/dfp-port checks for T6034 too.
+- atc: T8122 tunnel pixel clock start/stop for T6034 too (ADT atc-phy,t8122).
+---
+ .../boot/dts/apple/t6034-j514m-dcpext.dtsi    | 18 +++++++++++--
+ drivers/gpu/drm/apple/dcp-fabric.c            | 12 ++++++---
+ drivers/phy/apple/atc.c                       |  7 +++--
+ drivers/thunderbolt/apple.c                   | 26 +++++++++++++++++++
+ 4 files changed, 56 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi b/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+index e395754ae..06fec77db 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
++++ b/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+@@ -48,9 +48,23 @@ &dcpext0 {
+ 	phys = <&atcphy3 PHY_TYPE_DP>, <&atcphy0 PHY_TYPE_DP>,
+ 	       <&atcphy1 PHY_TYPE_DP>, <&atcphy2 PHY_TYPE_DP>;
+ 	phy-names = "dp-phy", "typec0", "typec1", "typec2";
++	/*
++	 * dell6k: Thunderbolt DP tunnels as on T6030 (t6030-dcp.dtsi): crossbar
++	 * output 1/2 of each USB-C ATC feeds its DP IN adapter 0/1. From this
++	 * Mac's ADT: atcN-dpin0/1 have dp-switch-dfp-port 1/2 (dpphy 0) and
++	 * dpxbar-parent atcN-dpxbar (0x70304c000, 0xb0304c000, 0xf0304c000 =
++	 * atcphyN_xbar); DP IN blocks at ACIO rc + 0x390000 / + 0x398000
++	 * (0x701e50000/58000, 0xb01e5..., 0xf01e5...), as on T6030.
++	 */
+ 	mux-controls = <&atcphy3_xbar 0>, <&atcphy0_xbar 0>,
+-		       <&atcphy1_xbar 0>, <&atcphy2_xbar 0>;
+-	mux-control-names = "dp-xbar", "typec0", "typec1", "typec2";
++		       <&atcphy1_xbar 0>, <&atcphy2_xbar 0>,
++		       <&atcphy0_xbar 1>, <&atcphy0_xbar 2>,
++		       <&atcphy1_xbar 1>, <&atcphy1_xbar 2>,
++		       <&atcphy2_xbar 1>, <&atcphy2_xbar 2>;
++	mux-control-names = "dp-xbar", "typec0", "typec1", "typec2",
++			    "typec0-dpin0", "typec0-dpin1",
++			    "typec1-dpin0", "typec1-dpin1",
++			    "typec2-dpin0", "typec2-dpin1";
+ 	mux-index = <0>;
+ 	apple,dptx-phy = <3>;
+ 	apple,dcp-index = <1>;
+diff --git a/drivers/gpu/drm/apple/dcp-fabric.c b/drivers/gpu/drm/apple/dcp-fabric.c
+index a3fc346f0..267eefb0b 100644
+--- a/drivers/gpu/drm/apple/dcp-fabric.c
++++ b/drivers/gpu/drm/apple/dcp-fabric.c
+@@ -262,7 +262,9 @@ static u8 dcp_route_tunnel_clock_blocked(const struct apple_dcp_typec_route *rou
+ 	if (dcp_is_t8132_ext(route->dcp))
+ 		return (apple_dp_tunnel_t8132_pclk(route->mux_index, 0) < 0 ? BIT(0) : 0) |
+ 		       (apple_dp_tunnel_t8132_pclk(route->mux_index, 1) < 0 ? BIT(1) : 0);
+-	return dcp_fabric_tunnel_clock_blocked(of_machine_is_compatible("apple,t6030"),
++	/* dell6k: T6034 dcpext0 is crossbar source 0, as on T6030 */
++	return dcp_fabric_tunnel_clock_blocked(of_machine_is_compatible("apple,t6030") ||
++					       of_machine_is_compatible("apple,t6034"),
+ 					       route->mux_index);
+ }
+ 
+@@ -523,7 +525,9 @@ static int dcp_route_clock_rate(struct apple_dcp_typec_route *route,
+ 	}
+ 
+ 	/* A T8132 dcpext names its source (2 or 4), as T6030 does. */
+-	if (of_machine_is_compatible("apple,t6030") || t8132) {
++	/* dell6k: T6034's T8122-generation ATC PHYs take the T6030 sources */
++	if (of_machine_is_compatible("apple,t6030") ||
++	    of_machine_is_compatible("apple,t6034") || t8132) {
+ 		typeof(apple_atc_dp_tunnel_rate_source) *fn;
+ 
+ 		if (t8132 ? apple_dp_tunnel_t8132_pclk(route->mux_index, dpin) < 0 :
+@@ -2807,7 +2811,9 @@ int dcp_tunnel_set_rate(struct apple_dcp *dcp, struct phy *phy, u32 unit,
+ 		}
+ 		return ret;
+ 	}
+-	if (of_machine_is_compatible("apple,t6030") &&
++	/* dell6k: T6034 ADT atcN-dpinM: dp-switch-dfp-port 1 + M, as T6030 */
++	if ((of_machine_is_compatible("apple,t6030") ||
++	     of_machine_is_compatible("apple,t6034")) &&
+ 	    (unit || dcp->dptx_dfp_port != 1 + route->tunnel_dpin ||
+ 	     apple_dp_tunnel_t6030_pclk(route->mux_index,
+ 				      route->tunnel_dpin) < 0))
+diff --git a/drivers/phy/apple/atc.c b/drivers/phy/apple/atc.c
+index 62dfb5728..3da62198f 100644
+--- a/drivers/phy/apple/atc.c
++++ b/drivers/phy/apple/atc.c
+@@ -3892,7 +3892,9 @@ static int atc_tunnel_set_t602x(struct apple_atcphy *atcphy, unsigned int dpin,
+  */
+ static bool apple_atc_tunnel_t8122_clock(struct apple_atcphy *atcphy)
+ {
+-	return (of_machine_is_compatible("apple,t6030") &&
++	/* dell6k: T6034's ATC PHYs are ADT "atc-phy,t8122", as T6030's */
++	return ((of_machine_is_compatible("apple,t6030") ||
++		 of_machine_is_compatible("apple,t6034")) &&
+ 		atcphy->hw->gen == ATCPHY_GENERATION_T8122) ||
+ 	       atcphy->hw->gen == ATCPHY_GENERATION_T8132;
+ }
+@@ -4531,7 +4533,8 @@ static int atcphy_configure(struct apple_atcphy *atcphy, enum atcphy_mode mode)
+ 	/* Keep failed transitions retryable even when the requested mode is unchanged. */
+ 	atcphy->mode_dirty = true;
+ 	/* the mode change below may power the PHY down: stop the tunnel clock first */
+-	if (of_machine_is_compatible("apple,t6030") &&
++	/* dell6k: the T8122 tunnel clock of T6034 too (apple_atc_tunnel_t8122_clock) */
++	if (apple_atc_tunnel_t8122_clock(atcphy) &&
+ 	    atcphy->hw->gen == ATCPHY_GENERATION_T8122) {
+ 		ret = atc_t8122_tunnel_stop(atcphy);
+ 		if (ret)
+diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
+index b6c286e8a..daa6f71e3 100644
+--- a/drivers/thunderbolt/apple.c
++++ b/drivers/thunderbolt/apple.c
+@@ -224,6 +224,25 @@ static const struct apple_cio_hw apple_cio_t8122_hw = {
+ 	.dp = &apple_dpin_m1,
+ };
+ 
++/*
++ * dell6k: T6031/T6034 (M3 Max). Bring-up and sleep exactly as with the
++ * t8103 fallback these routers have always matched (USB4 data is qualified
++ * on it: the RTKit CPU is pre-loaded and running, no MxWrap RUN write). Only
++ * the DP IN policy is the M3 one of T6030: the ADT DP IN blocks
++ * (atcN-dpin0/1, "atc-dpin,t602x") sit at the T6030 addresses, rc +
++ * 0x390000 / + 0x398000, with the T6030 crossbar ports (dp-switch-dfp-port
++ * 1/2). DP is still disabled unless the SoC is in apple_dpin_qualified_soc.
++ */
++static const struct apple_cio_hw apple_cio_t6031_hw = {
++	.sleep_removes_domains = true,
++	.restart_on_wake = true,
++	.phy_shared_with_dwc3 = true,
++	.psd_power_cycle = true,
++	.stop_at_reboot = true,
++	.sleep_router_on_stop = true,
++	.dp = &apple_dpin_m3,
++};
++
+ static const struct apple_cio_hw apple_cio_t6020_hw = {
+ 	.dp = &apple_dpin_m2,
+ };
+@@ -703,6 +722,8 @@ static const struct of_device_id apple_dpin_qualified_soc[] = {
+ 	{ .compatible = "apple,t6020" },
+ 	{ .compatible = "apple,t6021" },
+ 	{ .compatible = "apple,t6030" },
++	/* dell6k: T6034 (M3 Max 14c) takes the T6030 M3 DP IN path */
++	{ .compatible = "apple,t6034" },
+ 	{ .compatible = "apple,t8132" },
+ 	/* T6040/T6041 (M4 Pro/Max): M4 DP IN flow, PHY tunnel pixel clock */
+ 	{ .compatible = "apple,t6040" },
+@@ -5070,6 +5091,11 @@ static const struct of_device_id apple_acio_match[] = {
+ 		.compatible = "apple,t6030-usb4-acio",
+ 		.data = &apple_cio_t6030_hw,
+ 	},
++	{
++		/* dell6k: matched ahead of its "apple,t8103-usb4-acio" fallback */
++		.compatible = "apple,t6031-usb4-acio",
++		.data = &apple_cio_t6031_hw,
++	},
+ 	{
+ 		.compatible = "apple,t8122-usb4-acio",
+ 		.data = &apple_cio_t8122_hw,
+-- 
+2.56.1
+

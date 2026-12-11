@@ -1,0 +1,365 @@
+From ae0ebc3265e1a2662bdc6f3109ec07a7f1da916e Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:47:08 +0100
+Subject: [PATCH 1/8] dell6k: J514M (T6034) dcpext0 on HDMI and USB-C via the
+ T6030 14.7 path
+
+---
+ .../boot/dts/apple/t6034-j514m-dcpext.dtsi    | 216 ++++++++++++++++++
+ arch/arm64/boot/dts/apple/t6034-j514m.dts     |   2 +
+ drivers/gpu/drm/apple/dcp-fabric.c            |   2 +
+ drivers/gpu/drm/apple/dcp.c                   |   3 +
+ drivers/gpu/drm/apple/iomfb_v14_7.c           |   8 +-
+ drivers/mux/apple-display-crossbar.c          |   4 +-
+ drivers/soc/apple/display-gate.c              |  32 ++-
+ 7 files changed, 261 insertions(+), 6 deletions(-)
+ create mode 100644 arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+
+diff --git a/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi b/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+new file mode 100644
+index 000000000..50dada005
+--- /dev/null
++++ b/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: GPL-2.0+ OR MIT
++/*
++ * dell6k: J514M (T6034) external display processor dcpext0 on the USB-C
++ * ports, described like the T6030 dcpext (t6030-dcp.dtsi) so that the T6030
++ * 14.7 native path (display gate, appledrm, boot loader dcpext6 handoff)
++ * drives it.
++ *
++ * From this Mac's ADT (/arm-io/dcpext0, iop-dcpext0-nub, display-crossbar0):
++ *  - dcpext0 @ 0x306c00000, firmware DART 0x30530c000 (stream 5),
++ *    display DART 0x305304000 (streams 0 and 4), IRQ 1047
++ *  - nub pre-loaded = 1, running = 1, uuid F493F03E (same image as dcp, 14.7)
++ *  - display-crossbar0 ufp-endpoints: dispext0 is index 0 -> mux index 0
++ *  - dp-switch-ufp-endpoint 0, audio = dp-audio1
++ * Power: dispext0_fe is a child of dispext0_cpu, which is a child of
++ * dispext0_sys (T6031 order); the patched gate accepts that on T6034.
++ */
++
++/*
++ * The boot loader adds the handed-over display DART itself (with its
++ * inherited state and page-table reservations), as on T6030. The piodma
++ * child is added by the gate.
++ */
++/delete-node/ &dispext0_dart;
++
++&dcpext0 {
++	compatible = "apple,t6030-dcpext", "apple,dcpext";
++	/*
++	 * reg/reg-names stay as in t6031-dieX.dtsi: coproc + disp-0..3, the
++	 * same windows as this Mac's ADT /arm-io/dispext0 (the 2026-12-03
++	 * boot loader does not add display windows; appledrm needs them).
++	 */
++	iommus = <&dcpext0_dart 5>;
++	/delete-property/ clocks;
++	/delete-property/ apple,bw-scratch;
++	/delete-property/ apple,iomfb-surfaces;
++	/*
++	 * HDMI port, as t603x-j514s-j516s-hdmi.dtsi: dcpext drives ATC3 as a
++	 * four-lane DP PHY into the DP-to-HDMI converter. From this Mac's ADT
++	 * (/arm-io/dp2hdmi-gpio0): hdmi_hpd = aop GPIO 0x2a (J514S: 47),
++	 * hdmi_pwr_en = SMC gP0f (15), dp2hdmi_pwr_en = SMC gP1a (26).
++	 * Crossbar: dispext0 is ufp 0 of display-crossbar0.
++	 */
++	apple,connector-type = "HDMI-A";
++	hdmi-hpd-gpios = <&pinctrl_aop 42 GPIO_ACTIVE_HIGH>;
++	hdmi-pwren-gpios = <&smc_gpio 15 GPIO_ACTIVE_HIGH>;
++	dp2hdmi-pwren-gpios = <&smc_gpio 26 GPIO_ACTIVE_HIGH>;
++	phys = <&atcphy3 PHY_TYPE_DP>, <&atcphy0 PHY_TYPE_DP>,
++	       <&atcphy1 PHY_TYPE_DP>, <&atcphy2 PHY_TYPE_DP>;
++	phy-names = "dp-phy", "typec0", "typec1", "typec2";
++	mux-controls = <&atcphy3_xbar 0>, <&atcphy0_xbar 0>,
++		       <&atcphy1_xbar 0>, <&atcphy2_xbar 0>;
++	mux-control-names = "dp-xbar", "typec0", "typec1", "typec2";
++	mux-index = <0>;
++	apple,dptx-phy = <3>;
++	apple,dcp-index = <1>;
++	apple,typec-dptx-phys = <0 1 2>;
++	apple,typec-mux-indices = <0 0 0>;
++	status = "disabled";
++
++	/delete-node/ piodma;
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@1 {
++			reg = <1>;
++			dcpext0_dpout: endpoint {
++				remote-endpoint = <&atcphy3_dp>;
++			};
++		};
++	};
++
++	/* Enabled with the processor; until then a port would wait for it. */
++	typec-routes {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		route@0 {
++			reg = <0>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext0_typec0: endpoint {
++					remote-endpoint = <&typec0_dcpext0>;
++				};
++			};
++		};
++
++		route@1 {
++			reg = <1>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext0_typec1: endpoint {
++					remote-endpoint = <&typec1_dcpext0>;
++				};
++			};
++		};
++
++		route@2 {
++			reg = <2>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext0_typec2: endpoint {
++					remote-endpoint = <&typec2_dcpext0>;
++				};
++			};
++		};
++	};
++};
++
++&dcpext0_dart {
++	#iommu-cells = <1>;
++	apple,dma-range = <0x100 0x0 0x10 0x0>;
++};
++
++/* The driver waits for this request's acknowledgement before RUN. */
++&pmp_report_dispext0 {
++	apple,always-on;
++	apple,defer-startup-ack;
++};
++
++&atcphy3 {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@2 {
++			reg = <2>;
++			atcphy3_dp: endpoint {
++				remote-endpoint = <&dcpext0_dpout>;
++			};
++		};
++	};
++};
++
++&atcphy3_xbar {
++	status = "okay";
++};
++
++/* Nothing else holds ATC3 on across sleep, which loses the PHY state. */
++&ps_atc3_common {
++	apple,always-on;
++};
++
++&atcphy0_xbar {
++	status = "okay";
++};
++
++&atcphy1_xbar {
++	status = "okay";
++};
++
++&atcphy2_xbar {
++	status = "okay";
++};
++
++&typec0 {
++	ports {
++		port@3 {
++			reg = <3>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			typec0_dcpext0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&dcpext0_typec0>;
++			};
++		};
++	};
++};
++
++&typec1 {
++	ports {
++		port@3 {
++			reg = <3>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			typec1_dcpext0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&dcpext0_typec1>;
++			};
++		};
++	};
++};
++
++&typec2 {
++	ports {
++		port@3 {
++			reg = <3>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			typec2_dcpext0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&dcpext0_typec2>;
++			};
++		};
++	};
++};
++
++/ {
++	aliases {
++		dcpext0 = &dcpext0;
++		/* the boot loader applies ATC3's PHY tunables through this alias */
++		atcphy3 = &atcphy3;
++	};
++};
+diff --git a/arch/arm64/boot/dts/apple/t6034-j514m.dts b/arch/arm64/boot/dts/apple/t6034-j514m.dts
+index d5f72b010..2548ff538 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j514m.dts
++++ b/arch/arm64/boot/dts/apple/t6034-j514m.dts
+@@ -81,3 +81,5 @@ display_pcon: display-converter@8 {
+ 		status = "disabled";
+ 	};
+ };
++
++#include "t6034-j514m-dcpext.dtsi"
+diff --git a/drivers/gpu/drm/apple/dcp-fabric.c b/drivers/gpu/drm/apple/dcp-fabric.c
+index 22148f031..a3fc346f0 100644
+--- a/drivers/gpu/drm/apple/dcp-fabric.c
++++ b/drivers/gpu/drm/apple/dcp-fabric.c
+@@ -2727,6 +2727,8 @@ int dcp_direct_crossbar_link(struct apple_dcp *dcp, bool up)
+ 	 * link-up enables clocks.
+ 	 */
+ 	if (!of_machine_is_compatible("apple,t6030") &&
++	    /* dell6k: T6034 dcpext0 runs the T6030 14.7 path */
++	    !of_machine_is_compatible("apple,t6034") &&
+ 	    !dcp_t6041_ext_v27(dcp) &&
+ 	    !dcp_is_t8132_ext(dcp) && !dcp_is_ext26(dcp))
+ 		return 0;
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index bb15ef72d..c2dbb5fa3 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -3166,6 +3166,9 @@ bool dcp_t6030_ext_native(const struct device_node *np)
+ 	if (dart.args_count != 1 || dart.args[0] != 4 || !of_device_is_available(dart.np))
+ 		goto out;
+ 	display = of_find_compatible_node(NULL, NULL, "apple,t6030-display-subsystem");
++	/* J514M/J516M (T6034): same 14.7 dcpext generation, own display subsystem */
++	if (!display)
++		display = of_find_compatible_node(NULL, NULL, "apple,t6034-display-subsystem");
+ 	n = display && of_device_is_available(display) ?
+ 		of_count_phandle_with_args(display, "iommus", "#iommu-cells") : 0;
+ 	for (i = 0; i < n && !native; i++) {
+diff --git a/drivers/gpu/drm/apple/iomfb_v14_7.c b/drivers/gpu/drm/apple/iomfb_v14_7.c
+index 3e2b3674b..fdb56a662 100644
+--- a/drivers/gpu/drm/apple/iomfb_v14_7.c
++++ b/drivers/gpu/drm/apple/iomfb_v14_7.c
+@@ -2137,8 +2137,14 @@ int iomfb_v14_7_external_prepare(struct apple_dcp *dcp)
+ 		goto refuse;
+ 	}
+ 	/* The callbacks here are those of one firmware image. */
++	/*
++	 * dell6k: T6034 (J514M) dcpext runs the M3 Max 14.7 image, which the
++	 * internal J516C/J514M panels already drive through this file.
++	 */
+ 	if (of_property_read_string(dev->of_node, "apple,firmware-uuid", &uuid) ||
+-	    strcmp(uuid, DCP_V14_FIRMWARE_UUID)) {
++	    (strcmp(uuid, DCP_V14_FIRMWARE_UUID) &&
++	     !(of_machine_is_compatible("apple,t6034") &&
++	       !strcmp(uuid, DCP_V14_J516C_FIRMWARE_UUID)))) {
+ 		dev_err(dev, "external display processor firmware %s is not supported\n",
+ 			uuid ?: "(unknown)");
+ 		ret = -ENODEV;
+diff --git a/drivers/mux/apple-display-crossbar.c b/drivers/mux/apple-display-crossbar.c
+index 7740922e7..b2abbbc2a 100644
+--- a/drivers/mux/apple-display-crossbar.c
++++ b/drivers/mux/apple-display-crossbar.c
+@@ -1338,7 +1338,9 @@ static int apple_dpxbar_probe(struct platform_device *pdev)
+ 	spin_lock_init(&dpxbar->lock);
+ 
+ 	dpxbar->dev = dev;
+-	dpxbar->t6030_dpin = hw->t6030_flow || of_machine_is_compatible("apple,t6030");
++	/* dell6k: T6034 has the same M3 atc-dpxbar,t602x generation (ADT) */
++	dpxbar->t6030_dpin = hw->t6030_flow || of_machine_is_compatible("apple,t6030") ||
++			     of_machine_is_compatible("apple,t6034");
+ 	dpxbar->regs = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(dpxbar->regs))
+ 		return PTR_ERR(dpxbar->regs);
+diff --git a/drivers/soc/apple/display-gate.c b/drivers/soc/apple/display-gate.c
+index 9ee6778a5..05223c92a 100644
+--- a/drivers/soc/apple/display-gate.c
++++ b/drivers/soc/apple/display-gate.c
+@@ -459,6 +459,8 @@ static const struct gate_soc gate_t6034 __initconst = {
+ 	.pmp_ps_any_pmgr = true,
+ 	.describe = true,
+ 	.fw_uuids = "asahi,t6034-fw-uuids",
++	/* dell6k: T6030-style dcpext handoff (14.7), see t6034-j514m-dcpext.dtsi */
++	.dcpext = true,
+ };
+ 
+ static const struct gate_soc *const gate_socs[] __initconst = {
+@@ -1495,11 +1497,33 @@ static int __init gate_ext_resolve(struct gate_ext *ext)
+ 	if (!gate_ps_dispext(ext->cpu, "cpu", &ext->index))
+ 		return -EINVAL;
+ 	ext->fe = gate_ps_parent(ext->cpu);
+-	if (!gate_ps_dispext(ext->fe, "fe", &ext->index))
+-		return -EINVAL;
+-	ext->sys = gate_ps_parent(ext->fe);
+-	if (!gate_ps_dispext(ext->sys, "sys", &ext->index))
++	if (gate_ps_dispext(ext->fe, "fe", &ext->index)) {
++		ext->sys = gate_ps_parent(ext->fe);
++		if (!gate_ps_dispext(ext->sys, "sys", &ext->index))
++			return -EINVAL;
++	} else if (gate_soc == &gate_t6034 && gate_ps_dispext(ext->fe, "sys", &ext->index)) {
++		/*
++		 * T6031/T6034 order the pipe as on their internal display:
++		 * FE is a child of CPU, CPU a child of SYS (ADT pmgr and
++		 * t6031-pmgr.dtsi agree). Find FE below this CPU.
++		 */
++		char label[24];
++		struct device_node *fe, *up;
++
++		ext->sys = ext->fe;
++		ext->fe = NULL;
++		snprintf(label, sizeof(label), "dispext%u_fe", ext->index);
++		fe = gate_ps_unique(label);
++		up = fe ? gate_ps_parent(fe) : NULL;
++		of_node_put(up);
++		if (!fe || up != ext->cpu) {
++			of_node_put(fe);
++			return -EINVAL;
++		}
++		ext->fe = fe;
++	} else {
+ 		return -EINVAL;
++	}
+ 	for (i = 0; i < 2; i++) {
+ 		domain = gate_ps_parent(i ? ext->mbox : ext->dart);
+ 		of_node_put(domain);
+-- 
+2.56.1
+

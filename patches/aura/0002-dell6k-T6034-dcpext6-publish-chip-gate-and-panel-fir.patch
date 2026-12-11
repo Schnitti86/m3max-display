@@ -1,0 +1,53 @@
+From a9a36de99417b8d681e3f8e544327301d0f4a857 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:36:51 +0100
+Subject: [PATCH 2/4] dell6k: T6034 dcpext6 publish: chip gate and panel
+ firmware uuid
+
+---
+ src/kboot_display_handoff.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/kboot_display_handoff.c b/src/kboot_display_handoff.c
+index 5f9fb91a..c2b2005c 100644
+--- a/src/kboot_display_handoff.c
++++ b/src/kboot_display_handoff.c
+@@ -2936,7 +2936,7 @@ static int dcpext6_publish(void *dt, const struct dcpext6_inst *inst)
+     int panel = fdt_path_offset(dt, "dcp");
+     if (panel < 0 || !fdt_getprop(dt, panel, dcp6.soc->marker, NULL))
+         bail("%s needs the validated panel handoff first\n", inst->name);
+-    if (chip_id != T6030 || os_firmware.version != V14_7)
++    if ((chip_id != T6030 && chip_id != T6034) || os_firmware.version != V14_7)
+         return -1;
+     if (fdt_getprop(dt, node, "memory-region", NULL) || fdt_getprop(dt, node, DCPEXT6_MARKER, NULL))
+         bail("%s already has memory metadata\n", inst->name);
+@@ -2961,7 +2961,7 @@ static int dcpext6_publish(void *dt, const struct dcpext6_inst *inst)
+     const char *names = adt_getprop(adt, nub, "segment-names", &nameslen);
+     const char *uuid = adt_getprop(adt, nub, "uuid", &uuidlen);
+     if (nub < 0 || !ranges || seglen != DCPEXT6_SEGS * sizeof(*ranges) || !names || !uuid ||
+-        uuidlen != sizeof(DCP6_UUID) || memcmp(uuid, DCP6_UUID, sizeof(DCP6_UUID)) ||
++        uuidlen != strlen(dcp6.uuid) + 1 || memcmp(uuid, dcp6.uuid, uuidlen) ||
+         dcp6_adt_u32(nub, "pre-loaded", &loaded) || loaded != 1)
+         bail("%s firmware metadata invalid\n", inst->name);
+     if (!dcp6_seg_name_is(names, nameslen, 1, "__DATA") ||
+@@ -3043,7 +3043,7 @@ static int dcpext6_publish(void *dt, const struct dcpext6_inst *inst)
+     node = fdt_path_offset(dt, path);
+     if (node < 0 || fdt_setprop(dt, node, "memory-region", mr, sizeof(mr)) ||
+         fdt_setprop(dt, node, "memory-region-names", mr_names, sizeof(mr_names)) ||
+-        fdt_setprop_string(dt, node, "apple,firmware-uuid", DCP6_UUID) ||
++        fdt_setprop_string(dt, node, "apple,firmware-uuid", dcp6.uuid) ||
+         firmware_set_fdt(dt, node, "apple,firmware-version", dcp6_fw_release()) ||
+         firmware_set_fdt(dt, node, "apple,firmware-compat", dcp6_fw_release()) ||
+         fdt_setprop_u32(dt, node, DCPEXT6_MARKER, 1))
+@@ -3108,7 +3108,7 @@ static int dispext6_publish(void *dt, const struct dcpext6_inst *inst)
+     int a = adt_path_offset(adt, adt_path);
+     int ext = fdt_path_offset(dt, ext_path), len;
+     const fdt32_t *ready = ext < 0 ? NULL : fdt_getprop(dt, ext, DCPEXT6_MARKER, &len);
+-    if (chip_id != T6030 || os_firmware.version != V14_7 || a < 0 || ext < 0 || !ready ||
++    if ((chip_id != T6030 && chip_id != T6034) || os_firmware.version != V14_7 || a < 0 || ext < 0 || !ready ||
+         len != 4 || fdt32_ld(ready) != 1 || dcp6_status_disabled(dt, ext, inst->alias) ||
+         fdt_path_offset(dt, inst->dart_path) != -FDT_ERR_NOTFOUND ||
+         fdt_path_offset(dt, inst->scanout_path) != -FDT_ERR_NOTFOUND)
+-- 
+2.56.1
+

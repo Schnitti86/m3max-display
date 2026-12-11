@@ -1,0 +1,13 @@
+#!/bin/bash
+# m3max: mkinitcpio-Hook, installiert von flight.sh (entfernen: flight.sh off).
+# Packt den Flugschreiber und seine Unit ins Initramfs. Die Unit laeuft nur mit
+# m3max_flight=1 auf der Kernel-Kommandozeile.
+build() {
+    [[ -x /usr/local/lib/m3max/m3max-flight ]] || return 0
+    add_file /usr/local/lib/m3max/m3max-flight /usr/bin/m3max-flight 755
+    add_file /usr/local/lib/m3max/m3max-flight.service \
+        /usr/lib/systemd/system/m3max-flight.service 644
+    add_symlink /usr/lib/systemd/system/sysinit.target.wants/m3max-flight.service \
+        ../m3max-flight.service
+}
+help() { echo 'm3max: Kernel-Log vor der Passwortabfrage auf die Boot-Partition schreiben.'; }

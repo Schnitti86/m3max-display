@@ -1,0 +1,33 @@
+From 02eaaea36b0e965eb56ade543f50cf448fe22315 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:35:48 +0100
+Subject: [PATCH 6/8] m3max: T6034 dcpext0: reference pmp_report_dispext0 so it
+ gets a phandle
+
+dtc only assigns a phandle to a referenced node. Without it the display gate refused dcpext0 (first hardware test, 2026-12-09).
+---
+ arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi b/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+index ed6114a65..a76069f45 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
++++ b/arch/arm64/boot/dts/apple/t6034-j514m-dcpext.dtsi
+@@ -31,6 +31,14 @@ &dcpext0 {
+ 	 * use them, they are kept for the non-native fallback).
+ 	 */
+ 	iommus = <&dcpext0_dart 5>;
++	/*
++	 * m3max: dtc only gives a node a phandle when something refers to it.
++	 * Nothing else refers to pmp_report_dispext0, and the display gate
++	 * refuses a PMP entry without a phandle (first test boot: "left
++	 * disabled: power, memory or PMP prerequisites are not described").
++	 * The gate sets this same value again when it enables dcpext0.
++	 */
++	apple,pmp-report = <&pmp_report_dispext0>;
+ 	/delete-property/ clocks;
+ 	/delete-property/ apple,bw-scratch;
+ 	/delete-property/ apple,iomfb-surfaces;
+-- 
+2.56.1
+

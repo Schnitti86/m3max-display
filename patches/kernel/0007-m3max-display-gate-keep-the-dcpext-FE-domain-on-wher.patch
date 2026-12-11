@@ -1,0 +1,94 @@
+From 90e34f62162bf28a622810c988d18e94a90cc514 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:35:49 +0100
+Subject: [PATCH 7/8] m3max: display-gate: keep the dcpext FE domain on where
+ it sits below CPU
+
+On T6031/T6034 FE is a child of the dcpext CPU domain and has no genpd consumer, so Linux turned it off as unused at 0.2 s. The first framebuffer map then hit a synchronous external abort on the display DART (0x305304080), SError panic, watchdog reset. Floor FE at active and mark it always-on. Verified in test 10 (2026-12-09): boots to desktop, image over Thunderbolt on all three ports and over HDMI on a Dell U5226KW.
+
+A/B switch: apple_t6030_display.m3max_fe_floor=0. Cleaner for upstream: attach the display DART and dcpext to FE instead of always-on.
+---
+ drivers/soc/apple/display-gate.c | 39 ++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/drivers/soc/apple/display-gate.c b/drivers/soc/apple/display-gate.c
+index 45b57cc64..96f4e5068 100644
+--- a/drivers/soc/apple/display-gate.c
++++ b/drivers/soc/apple/display-gate.c
+@@ -1252,6 +1252,18 @@ static int __init gate_dcpext_setup(char *arg)
+ }
+ early_param("apple_t6030_display.dcpext", gate_dcpext_setup);
+ 
++/*
++ * m3max: test switch for the FE floor below (test 5). 0 leaves the FE domain
++ * of a T6034 dcpext without a floor, as up to test 4, for an A/B boot.
++ */
++static bool gate_fe_floor __initdata = true;
++
++static int __init gate_fe_floor_setup(char *arg)
++{
++	return kstrtobool(arg, &gate_fe_floor);
++}
++early_param("apple_t6030_display.m3max_fe_floor", gate_fe_floor_setup);
++
+ static bool gate_scanout_requested __initdata = true;
+ 
+ static int __init gate_scanout_setup(char *arg)
+@@ -1280,6 +1292,7 @@ struct gate_ext {
+ 	unsigned int index;		/* N of dispextN */
+ 	bool memory;			/* the memory handoff is present */
+ 	bool scanout_ok;		/* the display DART handoff checked out */
++	bool fe_leaf;			/* FE is a child of CPU (T6031/T6034 order) */
+ };
+ 
+ static void __init gate_ext_put(struct gate_ext *ext)
+@@ -1521,6 +1534,7 @@ static int __init gate_ext_resolve(struct gate_ext *ext)
+ 			return -EINVAL;
+ 		}
+ 		ext->fe = fe;
++		ext->fe_leaf = true;
+ 	} else {
+ 		return -EINVAL;
+ 	}
+@@ -1688,6 +1702,28 @@ static int __init gate_ext_apply(struct gate_ext *ext, bool native)
+ 		return -ENOMEM;
+ 	/* PMGR applies the floor at probe, before the PMP can manage this CPU. */
+ 	ret = gate_set_u32(cs, ext->cpu, "apple,min-state", PMGR_PS_ACTIVE);
++	/*
++	 * m3max: on T6030 CPU is the lowest of the three domains, so its floor
++	 * holds FE and SYS above it. On T6031/T6034 FE is a child of CPU and
++	 * no device-tree node uses it: without a floor of its own, Linux turns
++	 * it off as unused at boot, and the next access to the dcpext's display
++	 * hardware hangs the SoC until the watchdog resets it (suspected for test 4,
++	 * 9.12. 18:37). The internal display floors SYS, FE and CPU the same way.
++	 */
++	if (!ret && ext->fe_leaf && gate_fe_floor)
++		ret = gate_set_u32(cs, ext->fe, "apple,min-state", PMGR_PS_ACTIVE);
++	/*
++	 * m3max: the floor alone is not enough (test 9, flight-001.log): min-state
++	 * only sets the register's MIN field, genpd still wrote target 0 to
++	 * dispext0_fe at "Disabling unused power domains" (0.2165 s), because the
++	 * display DART (0x305304000) and the processor name CPU as their domain
++	 * and FE has no consumer. The first framebuffer map then took a
++	 * synchronous external abort on the DART's TLB command register
++	 * (0x305304080) -> SError panic. Keep FE on for good; through its
++	 * parents this holds CPU and SYS too.
++	 */
++	if (!ret && ext->fe_leaf && gate_fe_floor)
++		ret = gate_add_bool(cs, ext->fe, "apple,always-on");
+ 	/* The driver must wait for this request's acknowledgement before RUN. */
+ 	if (!ret)
+ 		ret = gate_set_u32(cs, ext->dcp, "apple,pmp-report", ext->entry->phandle);
+@@ -1798,6 +1834,9 @@ static void __init gate_dcpext_one(struct device_node *np, const char *refuse)
+ 		gate_ext_refuse(np, "the gate could not enable it");
+ 		goto put;
+ 	}
++	if (ext.fe_leaf)
++		gate_info("dcpext%u: FE domain %pOF is below CPU; %s\n", ext.index, ext.fe,
++			  gate_fe_floor ? "floored at active and kept always on" : "NOT floored (m3max_fe_floor=0)");
+ 	if (native)
+ 		gate_info("enabled dcpext%u (%pOF) with PMP DISPEXT%u request, CPU power floor, display DART %pOF and its Type-C routes; started by the display driver on first use\n",
+ 			  ext.index, np, ext.index, ext.disp_dart);
+-- 
+2.56.1
+

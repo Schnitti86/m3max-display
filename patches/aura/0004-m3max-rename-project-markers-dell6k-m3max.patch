@@ -1,0 +1,61 @@
+From 6280872f6e38b6a21c3e9b8bf6ac78b31b9e347b Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:12:10 +0100
+Subject: [PATCH 4/4] m3max: rename project markers (dell6k -> m3max)
+
+---
+ src/kboot_display_handoff.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/kboot_display_handoff.c b/src/kboot_display_handoff.c
+index 5b6fcb04..78f468c8 100644
+--- a/src/kboot_display_handoff.c
++++ b/src/kboot_display_handoff.c
+@@ -475,7 +475,7 @@ static const struct dcp_soc dcp_soc_t6034 = {
+     .adt_psreg = true,
+     .chip_gate = true,
+     .log_streams = true,
+-    .ext = true, /* dell6k: dcpext6 handoff, armed by chosen.asahi,t6034-dispext */
++    .ext = true, /* m3max: dcpext6 handoff, armed by chosen.asahi,t6034-dispext */
+     .fws = dcp_fws_t6034,
+     .nfws = ARRAY_SIZE(dcp_fws_t6034),
+ };
+@@ -2829,7 +2829,7 @@ struct dcpext6_inst {
+     u32 ps_reg;
+     const char *ps_path, *ps_label;
+     const char *log; /* prefix of the display DART messages */
+-    /* dell6k: per-SoC values (T6030 originally hard-coded) */
++    /* m3max: per-SoC values (T6030 originally hard-coded) */
+     u32 chip;              /* chip_id this instance belongs to */
+     u64 pmgr;              /* PMGR base of its dispextN_cpu power state */
+     const char *ps_compat; /* compatible of that power state's device tree node */
+@@ -2892,7 +2892,7 @@ static const struct dcpext6_inst dcpext6_insts[] = {
+     },
+     {
+         /*
+-         * dell6k: J514M (T6034) dcpext0, values from this Mac's ADT
++         * m3max: J514M (T6034) dcpext0, values from this Mac's ADT
+          * (/arm-io/dcpext0 0x106c00000 + arm-io 0x200000000, dart-dcpext0,
+          * dart-dispext0 irq 1047) and t6031-dieX.dtsi / t6031-pmgr.dtsi.
+          * The kernel DT describes it as an apple,t6030-dcpext.
+@@ -2916,7 +2916,7 @@ static const struct dcpext6_inst dcpext6_insts[] = {
+         .scanout_path = "/soc/dcp@306c00000/scanout",
+         .ps_reg = 0x4a8,
+         /*
+-         * dell6k: dispext0_cpu is in the first ADT PMGR window (pmgr1 of t6031-dieX.dtsi,
++         * m3max: dispext0_cpu is in the first ADT PMGR window (pmgr1 of t6031-dieX.dtsi,
+          * 0x292800000; ADT psreg 4 = reg[0] + 0x400, psidx 22), not in 0x292280000 (pmgr,
+          * where disp_cpu lives). With the wrong base the DT path check refused every time.
+          */
+@@ -3152,7 +3152,7 @@ static int dispext6_publish(void *dt, const struct dcpext6_inst *inst)
+     prop = fdt_getprop(dt, parent, "#interrupt-cells", &len);
+     if (!prop || len != 4 || (fdt32_ld(prop) != 3 && fdt32_ld(prop) != 4))
+         return -1;
+-    /* dell6k: T6031/T6034 AIC2 has a die cell: <AIC_IRQ die irq type> */
++    /* m3max: T6031/T6034 AIC2 has a die cell: <AIC_IRQ die irq type> */
+     const bool aic_die = fdt32_ld(prop) == 4;
+     prop = fdt_getprop(dt, fw, "power-domains", &len);
+     if (!prop || len != 4)
+-- 
+2.56.1
+

@@ -1,0 +1,29 @@
+From 2112187a271e3d6ae85885ed009f8a8696f34b42 Mon Sep 17 00:00:00 2001
+From: schnitti <191131400+Schnitti86@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:31:16 +0100
+Subject: [PATCH 5/8] m3max: dcpext_scanout: accept the T6034 (J516C) 14.7
+ image for pageflip
+
+---
+ drivers/gpu/drm/apple/dcpext_scanout.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/apple/dcpext_scanout.c b/drivers/gpu/drm/apple/dcpext_scanout.c
+index e652b8ac2..ecef01786 100644
+--- a/drivers/gpu/drm/apple/dcpext_scanout.c
++++ b/drivers/gpu/drm/apple/dcpext_scanout.c
+@@ -770,7 +770,10 @@ int dcpext_scanout_register(struct apple_dcp *dcp)
+ 		return -ENODEV;
+ 	if (dcpext_pageflip &&
+ 	    (of_property_read_string(dcp->dev->of_node, "apple,firmware-uuid", &uuid) ||
+-	     strcmp(uuid, "DDF38191-93B3-324A-BC8F-643006F5AC82")))
++	     (strcmp(uuid, "DDF38191-93B3-324A-BC8F-643006F5AC82") &&
++	      /* m3max: T6034 dcpexts run the J516C 14.7 image */
++	      !(of_machine_is_compatible("apple,t6034") &&
++		!strcmp(uuid, "F493F03E-CC40-3D89-9A08-5F259BA2B246")))))
+ 		return -EOPNOTSUPP;
+ 	node = of_get_child_by_name(dcp->dev->of_node, "scanout");
+ 	if (!scanout_node_verified(node)) {
+-- 
+2.56.1
+

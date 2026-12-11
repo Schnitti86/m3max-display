@@ -1,0 +1,15 @@
+# local build inputs and outputs
+/kernel/
+/aura/
+/staging/*
+!/staging/m1n1.conf
+/packaging/linux-m3max/pkg/
+/packaging/linux-m3max/src/
+/packaging/linux-m3max/*.pkg.tar.*
+/prebuilt/*.tar
+/flight/m3max-flight
+# never publish: machine data
+/hardware/
+/logs/
+/backup/
+/report-*.txt
