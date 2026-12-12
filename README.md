@@ -163,3 +163,9 @@ needed. The patch series still contains bring-up diagnostics (kernel patch
 
 Written with the help of Claude Code, and tested on my own MacBook as described
 above.
+
+## License
+
+The scripts and tools in this repository are MIT-licensed, see [LICENSE](LICENSE).
+
+The kernel patches in `patches/` and the kernel configuration in `packaging/linux-m3max/config` change or derive from the Linux kernel. Like the kernel itself, they are licensed under the GNU General Public License, version 2 only (GPL-2.0-only), see [patches/LICENSE](patches/LICENSE).

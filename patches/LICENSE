@@ -1,0 +1,9 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+The patches in this directory, and the kernel configuration in
+packaging/linux-m3max/config, modify or derive from the Linux kernel.
+Like the kernel itself, they are licensed under the GNU General Public
+License, version 2 only:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+Everything else in this repository is MIT-licensed, see ../LICENSE.
